@@ -1,6 +1,7 @@
 package com.toasupplyoptimizer.tracker;
 
 import com.toasupplyoptimizer.model.SupplyType;
+import com.toasupplyoptimizer.model.SupplyVector;
 import com.toasupplyoptimizer.solver.DropPlanGenerator;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -32,6 +33,7 @@ public class GroundDropTracker
 		private final int itemId;
 		private final SupplyType supplyType;
 		private final int doses;
+		private long assignedRecipientId;
 		private String assignedRecipient;
 
 		public TrackedGroundItem(WorldPoint location, int itemId, SupplyType supplyType, int doses)
@@ -139,7 +141,9 @@ public class GroundDropTracker
 				{
 					for (DemandBucket b : cached)
 					{
-						if (cur.assignedRecipient != null && cur.assignedRecipient.equalsIgnoreCase(b.recipient) && b.remainingDoses > 0)
+						boolean sameRecipient = (cur.assignedRecipientId != 0L && cur.assignedRecipientId == b.recipientId)
+							|| (cur.assignedRecipient != null && cur.assignedRecipient.equalsIgnoreCase(b.recipient));
+						if (sameRecipient && b.remainingDoses > 0)
 						{
 							b.remainingDoses = Math.max(0, b.remainingDoses - cur.getDoses());
 							break;
@@ -179,6 +183,16 @@ public class GroundDropTracker
 		boolean activeInNexus
 	)
 	{
+		recompute(0L, localPlayerName, dropPlan, activeInNexus);
+	}
+
+	public synchronized void recompute(
+		long localMemberId,
+		String localPlayerName,
+		List<DropPlanGenerator.DropTransfer> dropPlan,
+		boolean activeInNexus
+	)
+	{
 		if (!activeInNexus)
 		{
 			cachedNexusDemand.clear();
@@ -198,7 +212,7 @@ public class GroundDropTracker
 				}
 				liveDemand
 					.computeIfAbsent(t.getSupplyType(), k -> new ArrayList<>())
-					.add(new DemandBucket(t.getToPlayer(), t.getDoses()));
+					.add(new DemandBucket(t.getToMemberId(), t.getToPlayer(), t.getDoses()));
 			}
 		}
 
@@ -249,7 +263,7 @@ public class GroundDropTracker
 					boolean merged = false;
 					for (DemandBucket cb : cached)
 					{
-						if (cb.recipient.equalsIgnoreCase(primaryLive.recipient))
+						if (cb.matches(primaryLive.recipientId, primaryLive.recipient))
 						{
 							cb.remainingDoses += deficit;
 							merged = true;
@@ -258,7 +272,7 @@ public class GroundDropTracker
 					}
 					if (!merged)
 					{
-						cached.add(new DemandBucket(primaryLive.recipient, deficit));
+						cached.add(new DemandBucket(primaryLive.recipientId, primaryLive.recipient, deficit));
 					}
 				}
 			}
@@ -291,21 +305,18 @@ public class GroundDropTracker
 				copy.sort((a, b) ->
 				{
 					// 1. Recipients still actively needing this type in liveDemand come first
-					boolean aLive = containsRecipient(liveForType, a.recipient);
-					boolean bLive = containsRecipient(liveForType, b.recipient);
+					boolean aLive = containsRecipient(liveForType, a.recipientId, a.recipient);
+					boolean bLive = containsRecipient(liveForType, b.recipientId, b.recipient);
 					if (aLive != bLive)
 					{
 						return Boolean.compare(bLive, aLive);
 					}
 					// 2. Local player takes priority over teammates
-					if (localPlayerName != null)
+					boolean aLocal = isLocalRecipient(localMemberId, localPlayerName, a.recipientId, a.recipient);
+					boolean bLocal = isLocalRecipient(localMemberId, localPlayerName, b.recipientId, b.recipient);
+					if (aLocal != bLocal)
 					{
-						boolean aLocal = localPlayerName.equalsIgnoreCase(a.recipient);
-						boolean bLocal = localPlayerName.equalsIgnoreCase(b.recipient);
-						if (aLocal != bLocal)
-						{
-							return Boolean.compare(bLocal, aLocal);
-						}
+						return Boolean.compare(bLocal, aLocal);
 					}
 					return 0;
 				});
@@ -318,6 +329,7 @@ public class GroundDropTracker
 
 		for (TrackedGroundItem item : spawnedItems)
 		{
+			long recipientId = 0L;
 			String recipient = null;
 			List<DemandBucket> buckets = workingDemand.get(item.getSupplyType());
 			if (buckets != null)
@@ -326,6 +338,7 @@ public class GroundDropTracker
 				{
 					if (b.remainingDoses > 0)
 					{
+						recipientId = b.recipientId;
 						recipient = b.recipient;
 						b.remainingDoses = Math.max(0, b.remainingDoses - item.getDoses());
 						break;
@@ -336,8 +349,10 @@ public class GroundDropTracker
 			// If live/cached demand didn't cover it, retain a previously matched recipient only if no live plan contradicted it
 			if (recipient == null && !liveDemand.containsKey(item.getSupplyType()))
 			{
+				recipientId = item.assignedRecipientId;
 				recipient = item.assignedRecipient;
 			}
+			item.assignedRecipientId = recipientId;
 			item.assignedRecipient = recipient;
 
 			if (recipient == null)
@@ -348,7 +363,7 @@ public class GroundDropTracker
 			int stackIdx = stackCountByTile.getOrDefault(item.getLocation(), 0);
 			stackCountByTile.put(item.getLocation(), stackIdx + 1);
 
-			boolean isLocal = localPlayerName != null && localPlayerName.equalsIgnoreCase(recipient);
+			boolean isLocal = isLocalRecipient(localMemberId, localPlayerName, recipientId, recipient);
 			nextMarkers.add(new GroundDropMarker(
 				item.getLocation(),
 				item.getSupplyType(),
@@ -359,6 +374,37 @@ public class GroundDropTracker
 		}
 
 		activeMarkers = Collections.unmodifiableList(nextMarkers);
+	}
+
+	/**
+	 * Returns in-flight Nexus floor supplies currently assigned to each recipient memberId so the
+	 * solver credits them to their intended recipient and does not ask a second teammate to drop duplicates.
+	 */
+	public synchronized Map<Long, SupplyVector> getInFlightSuppliesByRecipientId()
+	{
+		if (spawnedItems.isEmpty())
+		{
+			return Collections.emptyMap();
+		}
+		Map<Long, int[]> dosesById = new HashMap<>();
+		for (TrackedGroundItem item : spawnedItems)
+		{
+			if (item.assignedRecipientId != 0L)
+			{
+				int[] arr = dosesById.computeIfAbsent(item.assignedRecipientId, k -> new int[SupplyVector.SIZE]);
+				arr[item.getSupplyType().ordinal()] += item.getDoses();
+			}
+		}
+		if (dosesById.isEmpty())
+		{
+			return Collections.emptyMap();
+		}
+		Map<Long, SupplyVector> result = new HashMap<>();
+		for (Map.Entry<Long, int[]> e : dosesById.entrySet())
+		{
+			result.put(e.getKey(), SupplyVector.fromArray(e.getValue()));
+		}
+		return Collections.unmodifiableMap(result);
 	}
 
 	public List<GroundDropMarker> getActiveMarkers()
@@ -390,7 +436,7 @@ public class GroundDropTracker
 		{
 			if (b.remainingDoses > 0)
 			{
-				copy.add(new DemandBucket(b.recipient, b.remainingDoses));
+				copy.add(new DemandBucket(b.recipientId, b.recipient, b.remainingDoses));
 			}
 		}
 		return copy;
@@ -410,15 +456,15 @@ public class GroundDropTracker
 		return sum;
 	}
 
-	private static boolean containsRecipient(List<DemandBucket> buckets, String name)
+	private static boolean containsRecipient(List<DemandBucket> buckets, long recipientId, String name)
 	{
-		if (buckets == null || name == null)
+		if (buckets == null)
 		{
 			return false;
 		}
 		for (DemandBucket b : buckets)
 		{
-			if (b.remainingDoses > 0 && name.equalsIgnoreCase(b.recipient))
+			if (b.remainingDoses > 0 && b.matches(recipientId, name))
 			{
 				return true;
 			}
@@ -426,15 +472,35 @@ public class GroundDropTracker
 		return false;
 	}
 
+	private static boolean isLocalRecipient(long localMemberId, String localName, long recipientId, String recipientName)
+	{
+		if (localMemberId != 0L && recipientId != 0L)
+		{
+			return localMemberId == recipientId;
+		}
+		return localName != null && recipientName != null && localName.equalsIgnoreCase(recipientName);
+	}
+
 	private static final class DemandBucket
 	{
+		final long recipientId;
 		final String recipient;
 		int remainingDoses;
 
-		DemandBucket(String recipient, int remainingDoses)
+		DemandBucket(long recipientId, String recipient, int remainingDoses)
 		{
+			this.recipientId = recipientId;
 			this.recipient = recipient;
 			this.remainingDoses = remainingDoses;
+		}
+
+		boolean matches(long otherId, String otherName)
+		{
+			if (this.recipientId != 0L && otherId != 0L)
+			{
+				return this.recipientId == otherId;
+			}
+			return this.recipient != null && otherName != null && this.recipient.equalsIgnoreCase(otherName);
 		}
 	}
 }

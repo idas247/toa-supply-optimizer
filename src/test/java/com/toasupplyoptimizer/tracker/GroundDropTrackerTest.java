@@ -1,6 +1,7 @@
 package com.toasupplyoptimizer.tracker;
 
 import com.toasupplyoptimizer.model.SupplyType;
+import com.toasupplyoptimizer.model.SupplyVector;
 import com.toasupplyoptimizer.solver.DropPlanGenerator;
 import java.util.Arrays;
 import java.util.List;
@@ -150,5 +151,22 @@ class GroundDropTrackerTest
 		assertEquals(3, tracker.getActiveMarkers().size(),
 			"All 3 dropped Salts on the Nexus floor must display their recipient label");
 		assertTrue(tracker.getActiveMarkers().stream().allMatch(m -> "For Teammate (Salt)".equals(m.formatLabel())));
+	}
+
+	@Test
+	void exposesInFlightSuppliesByRecipientMemberIdForSecondDonorSuppression()
+	{
+		GroundDropTracker tracker = new GroundDropTracker();
+		WorldPoint tile = new WorldPoint(3550, 5150, 0);
+
+		DropPlanGenerator.DropTransfer transfer = new DropPlanGenerator.DropTransfer(
+			100L, 200L, "Alice", "Bob", SupplyType.SALT, 2
+		);
+		assertTrue(tracker.addGroundItem(tile, ItemID.TOA_SUPPLY_STATS_2));
+		tracker.recompute(300L, "Delta", Arrays.asList(transfer), true);
+
+		java.util.Map<Long, SupplyVector> inFlight = tracker.getInFlightSuppliesByRecipientId();
+		assertEquals(2, inFlight.get(200L).get(SupplyType.SALT),
+			"Bob (memberId 200) should be credited 2 Salt doses currently sitting on the Nexus floor");
 	}
 }

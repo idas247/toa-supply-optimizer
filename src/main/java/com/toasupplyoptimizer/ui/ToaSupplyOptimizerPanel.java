@@ -223,19 +223,21 @@ public class ToaSupplyOptimizerPanel extends PluginPanel
 		preferenceControlsPanel = new PreferenceControlsPanel(initialPrefs, onPreferencesChanged);
 		preferenceControlsPanel.setAlignmentX(LEFT_ALIGNMENT);
 		add(preferenceControlsPanel);
-		add(Box.createRigidArea(new Dimension(0, 8)));
-
-		// Pre-Raid Supply Planner / Simulator Card at the bottom (collapsed by default so it stays non-intrusive)
-		plannerCard = createPreRaidPlannerCard(
-			developerMode,
-			onSimulateCurrentParty,
-			onLoadSimScenario,
-			onBuildRandomSimGroup,
-			onRerollSimBundles,
-			onAdvanceToSpirit2,
-			onExitSimMode
-		);
-		add(plannerCard);
+		// Developer-only Supply Simulator Card at the bottom (strictly gated behind --developer-mode)
+		if (developerMode)
+		{
+			add(Box.createRigidArea(new Dimension(0, 8)));
+			plannerCard = createPreRaidPlannerCard(
+				developerMode,
+				onSimulateCurrentParty,
+				onLoadSimScenario,
+				onBuildRandomSimGroup,
+				onRerollSimBundles,
+				onAdvanceToSpirit2,
+				onExitSimMode
+			);
+			add(plannerCard);
+		}
 	}
 
 	private JPanel createPreRaidPlannerCard(
@@ -473,10 +475,9 @@ public class ToaSupplyOptimizerPanel extends PluginPanel
 			partyStatusLabel.setForeground(inParty ? BundleType.LIFE.getColor() : ColorScheme.LIGHT_GRAY_COLOR);
 		}
 
-		// Hide the pre-raid planner inside an active raid (keeps live raid UI clean & focused)
 		if (plannerCard != null)
 		{
-			plannerCard.setVisible(!inRaid || developerMode);
+			plannerCard.setVisible(developerMode);
 		}
 		if (exitSimBtn != null)
 		{

@@ -23,6 +23,8 @@ public class ToaSupplyInventoryMessage extends PartyMemberMessage
 	private String gimGroupName;
 	private boolean hasSunKeris;
 	private int[] supplyDoses;
+	private boolean inRaid;
+	private int worldId;
 
 	public AccountSharingType toAccountSharingType()
 	{

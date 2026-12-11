@@ -101,7 +101,7 @@ class DropPlanGeneratorTest
 			.currentSupplies(SupplyVector.builder().add(SupplyType.AMBROSIA, 4).build())
 			.build();
 		PlayerSupplyState gim = PlayerSupplyState.builder()
-			.memberId(2L).displayName("GimAcct").accountSharingType(AccountSharingType.GIM).gimGroupName("Four Elders")
+			.memberId(2L).displayName("GimAcct").accountSharingType(AccountSharingType.GIM).gimGroupName("Group Alpha")
 			.currentSupplies(SupplyVector.EMPTY)
 			.build();
 		PlayerSupplyState iron = PlayerSupplyState.builder()
@@ -140,11 +140,11 @@ class DropPlanGeneratorTest
 	void sameGroupGimsShareWithEachOtherAndDropSurplusToMainButDifferentGimGroupsDoNot()
 	{
 		PlayerSupplyState gimA1 = PlayerSupplyState.builder()
-			.memberId(1L).displayName("Elders1").accountSharingType(AccountSharingType.GIM).gimGroupName("Four Elders")
+			.memberId(1L).displayName("GimA1").accountSharingType(AccountSharingType.GIM).gimGroupName("Group Alpha")
 			.currentSupplies(SupplyVector.builder().add(SupplyType.SALT, 6).build())
 			.build();
 		PlayerSupplyState gimA2 = PlayerSupplyState.builder()
-			.memberId(2L).displayName("Elders2").accountSharingType(AccountSharingType.GIM).gimGroupName("Four Elders")
+			.memberId(2L).displayName("GimA2").accountSharingType(AccountSharingType.GIM).gimGroupName("Group Alpha")
 			.currentSupplies(SupplyVector.EMPTY)
 			.build();
 		PlayerSupplyState gimB = PlayerSupplyState.builder()
@@ -164,7 +164,7 @@ class DropPlanGeneratorTest
 		);
 
 		assertTrue(drops.stream().anyMatch(d ->
-			"Elders1".equals(d.getFromPlayer()) && "Elders2".equals(d.getToPlayer()) && d.getSupplyType() == SupplyType.SALT),
+			"GimA1".equals(d.getFromPlayer()) && "GimA2".equals(d.getToPlayer()) && d.getSupplyType() == SupplyType.SALT),
 			"Same-group GIMs should share Salts with each other");
 		assertTrue(drops.stream().anyMatch(d ->
 			"MainFriend".equals(d.getToPlayer()) && d.getSupplyType() == SupplyType.SALT),
@@ -217,5 +217,35 @@ class DropPlanGeneratorTest
 			"Iron1 should drop 1 full Salt directly to Main2");
 		assertTrue(mixedDrops.stream().noneMatch(DropPlanGenerator.DropTransfer::isShareBeforeRoom),
 			"Main1 must not emit a bogus 1/2 Salt share when Iron1 already covers Main2 with a full Salt");
+	}
+
+	@Test
+	void liveGimWithUnknownGroupNameDoesNotShareWithNamedGimGroup()
+	{
+		// Live GIM (positive memberId) whose GIM clan channel hasn't loaded yet (gimGroupName = "")
+		PlayerSupplyState namedGim = PlayerSupplyState.builder()
+			.memberId(10L).displayName("GimA1").accountSharingType(AccountSharingType.GIM).gimGroupName("Group Alpha")
+			.currentSupplies(SupplyVector.builder().add(SupplyType.SALT, 6).build())
+			.build();
+		PlayerSupplyState unknownGim = PlayerSupplyState.builder()
+			.memberId(20L).displayName("LoadingGim").accountSharingType(AccountSharingType.GIM).gimGroupName("")
+			.currentSupplies(SupplyVector.EMPTY)
+			.build();
+		PlayerSupplyState main = PlayerSupplyState.builder()
+			.memberId(30L).displayName("MainMate").accountSharingType(AccountSharingType.MAIN)
+			.currentSupplies(SupplyVector.EMPTY)
+			.build();
+
+		assertFalse(namedGim.canDropTo(unknownGim));
+		assertFalse(unknownGim.canDropTo(namedGim));
+		assertTrue(unknownGim.canDropTo(main));
+
+		List<DropPlanGenerator.DropTransfer> drops = generator.generatePlan(
+			Arrays.asList(namedGim, unknownGim, main), new HashMap<>(), RaidInvocations.DEFAULT
+		);
+		assertTrue(drops.stream().noneMatch(d -> "LoadingGim".equals(d.getToPlayer())),
+			"Live GIM with unloaded group name must not receive drops from another GIM group");
+		assertTrue(drops.stream().anyMatch(d -> "MainMate".equals(d.getToPlayer()) && d.getSupplyType() == SupplyType.SALT),
+			"Named GIM can still export surplus Salt to Main");
 	}
 }

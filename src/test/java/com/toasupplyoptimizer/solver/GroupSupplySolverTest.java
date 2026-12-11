@@ -454,7 +454,7 @@ class GroupSupplySolverTest
 			.offeredBundles(PlayerSupplyState.bundleMap(bigLife, weakChaos, twoSaltPower))
 			.build();
 		PlayerSupplyState gimB = PlayerSupplyState.builder()
-			.memberId(2L).displayName("GimB").accountSharingType(AccountSharingType.GIM).gimGroupName("Four Elders")
+			.memberId(2L).displayName("GimB").accountSharingType(AccountSharingType.GIM).gimGroupName("Group Alpha")
 			.currentSupplies(SupplyVector.builder()
 				.add(SupplyType.AMBROSIA, 2).add(SupplyType.BREW, 12).add(SupplyType.RESTORE, 12).build())
 			.spiritPass(2)
@@ -499,5 +499,70 @@ class GroupSupplySolverTest
 		);
 		assertEquals(1, res.getScannedCount(), "Stale Spirit #1 claim must not count as scanned for Spirit #2");
 		assertEquals(2, res.getTotalPartyCount());
+	}
+
+	@Test
+	void shuffledInputOrderProducesIdenticalPicksAndDropPlanAcrossClients()
+	{
+		// Tied supplies & identical offers across 3 players (A=4 Salt, D=4 Salt, B=0 Salt)
+		SupplyVector life = SupplyVector.builder()
+			.add(SupplyType.AMBROSIA, 4).add(SupplyType.NECTAR, 16).add(SupplyType.TEARS, 16).build();
+		SupplyVector chaos = SupplyVector.builder().add(SupplyType.NECTAR, 8).build();
+		SupplyVector power = SupplyVector.builder().add(SupplyType.SALT, 4).add(SupplyType.ADRENALINE, 2).build();
+
+		PlayerSupplyState a = PlayerSupplyState.builder()
+			.memberId(100L).displayName("Alpha").accountSharingType(AccountSharingType.MAIN)
+			.currentSupplies(SupplyVector.builder().add(SupplyType.SALT, 4).build())
+			.spiritPass(2).offeredBundles(PlayerSupplyState.bundleMap(life, chaos, power)).build();
+		PlayerSupplyState b = PlayerSupplyState.builder()
+			.memberId(200L).displayName("Bravo").accountSharingType(AccountSharingType.MAIN)
+			.currentSupplies(SupplyVector.EMPTY)
+			.spiritPass(2).offeredBundles(PlayerSupplyState.bundleMap(life, chaos, power)).build();
+		PlayerSupplyState d = PlayerSupplyState.builder()
+			.memberId(300L).displayName("Delta").accountSharingType(AccountSharingType.MAIN)
+			.currentSupplies(SupplyVector.builder().add(SupplyType.SALT, 4).build())
+			.spiritPass(2).offeredBundles(PlayerSupplyState.bundleMap(life, chaos, power)).build();
+
+		OptimizerPreferences prefs = OptimizerPreferences.forPreset(OptimizerPreferences.Preset.BALANCED);
+		OptimizationResult r1 = solver.solve(Arrays.asList(a, b, d), 2, RaidInvocations.DEFAULT, prefs);
+		OptimizationResult r2 = solver.solve(Arrays.asList(d, a, b), 2, RaidInvocations.DEFAULT, prefs);
+		OptimizationResult r3 = solver.solve(Arrays.asList(b, d, a), 2, RaidInvocations.DEFAULT, prefs);
+
+		assertEquals(r1.getBestPlan().getPicksByMemberId(), r2.getBestPlan().getPicksByMemberId(),
+			"Different client input orderings must compute identical bundle picks");
+		assertEquals(r1.getBestPlan().getPicksByMemberId(), r3.getBestPlan().getPicksByMemberId());
+		assertEquals(r1.getBestPlan().getDropPlan(), r2.getBestPlan().getDropPlan(),
+			"Different client input orderings must compute identical drop plans");
+		assertEquals(r1.getBestPlan().getDropPlan(), r3.getBestPlan().getDropPlan());
+
+		// Also verify Spirit #1 lookahead is invariant to input ordering
+		PlayerSupplyState a1 = a.toBuilder().spiritPass(1).build();
+		PlayerSupplyState b1 = b.toBuilder().spiritPass(1).build();
+		PlayerSupplyState d1 = d.toBuilder().spiritPass(1).build();
+		OptimizationResult s1A = solver.solve(Arrays.asList(a1, b1, d1), 1, RaidInvocations.DEFAULT, prefs);
+		OptimizationResult s1B = solver.solve(Arrays.asList(d1, b1, a1), 1, RaidInvocations.DEFAULT, prefs);
+		assertEquals(s1A.getBestPlan().getPicksByMemberId(), s1B.getBestPlan().getPicksByMemberId(),
+			"Spirit #1 lookahead must be invariant to input player order");
+		assertEquals(s1A.getBestPlan().getDropPlan(), s1B.getBestPlan().getDropPlan());
+	}
+
+	@Test
+	void excludesUnsyncedPlaceholderTeammatesUntilInventoryArrives()
+	{
+		SupplyVector power = SupplyVector.builder().add(SupplyType.SALT, 4).build();
+		PlayerSupplyState synced = PlayerSupplyState.builder()
+			.memberId(1L).displayName("Synced").accountSharingType(AccountSharingType.MAIN)
+			.inventorySynced(true).spiritPass(2)
+			.offeredBundles(PlayerSupplyState.bundleMap(SupplyVector.EMPTY, SupplyVector.EMPTY, power)).build();
+		PlayerSupplyState unsynced = PlayerSupplyState.builder()
+			.memberId(2L).displayName("UnsyncedIron").accountSharingType(AccountSharingType.IRON)
+			.inventorySynced(false).spiritPass(2)
+			.offeredBundles(PlayerSupplyState.bundleMap(SupplyVector.EMPTY, SupplyVector.EMPTY, power)).build();
+
+		OptimizationResult res = solver.solve(
+			Arrays.asList(synced, unsynced), 2, RaidInvocations.DEFAULT,
+			OptimizerPreferences.forPreset(OptimizerPreferences.Preset.BALANCED)
+		);
+		assertEquals(1, res.getScannedCount(), "Unsynced teammate must not enter solve before inventory arrives");
 	}
 }

@@ -4,6 +4,7 @@ import com.toasupplyoptimizer.model.AccountSharingType;
 import com.toasupplyoptimizer.model.SupplyType;
 import com.toasupplyoptimizer.model.SupplyVector;
 import lombok.Getter;
+import lombok.Value;
 import net.runelite.api.ChatMessageType;
 import net.runelite.api.Client;
 import net.runelite.api.Item;
@@ -27,6 +28,18 @@ import net.runelite.api.widgets.Widget;
  */
 public class LocalSupplyTracker
 {
+	@Value
+	public static class SupplySnapshot
+	{
+		SupplyVector inventory;
+		SupplyVector pouch;
+
+		public SupplyVector combined()
+		{
+			return inventory.add(pouch);
+		}
+	}
+
 	private enum PendingBagAction
 	{
 		NONE,
@@ -36,11 +49,8 @@ public class LocalSupplyTracker
 
 	private final Client client;
 
-	@Getter
-	private volatile SupplyVector inventorySupplies = SupplyVector.EMPTY;
-
-	@Getter
-	private volatile SupplyVector pouchSupplies = SupplyVector.EMPTY;
+	// Single atomic immutable snapshot so background threads never observe half-updated (inv, pouch) pairs
+	private volatile SupplySnapshot snapshot = new SupplySnapshot(SupplyVector.EMPTY, SupplyVector.EMPTY);
 
 	@Getter
 	private volatile boolean hasSunKeris = false;
@@ -56,10 +66,26 @@ public class LocalSupplyTracker
 	private SupplyType pendingDepositType = null;
 	private int pendingDepositMaxDoses = 0;
 	private int pendingDiffTicks = 0;
+	private int lastAuthoritativeBagTick = -1;
 
 	public LocalSupplyTracker(Client client)
 	{
 		this.client = client;
+	}
+
+	public SupplySnapshot getSnapshot()
+	{
+		return snapshot;
+	}
+
+	public SupplyVector getInventorySupplies()
+	{
+		return snapshot.getInventory();
+	}
+
+	public SupplyVector getPouchSupplies()
+	{
+		return snapshot.getPouch();
 	}
 
 	public boolean needsPouchOpenToSync()
@@ -70,6 +96,7 @@ public class LocalSupplyTracker
 	/**
 	 * Pre-seeds cached pouch contents when a Helpful Spirit bundle is claimed, in case
 	 * container 810 has not been pushed yet, and flags the pouch as needing an Open to confirm exact sync.
+	 * Skips seeding if authoritative container 810 already arrived on the exact same game tick.
 	 */
 	public void seedClaimedBundleIntoPouch(SupplyVector claimedBundle)
 	{
@@ -77,13 +104,18 @@ public class LocalSupplyTracker
 		{
 			return;
 		}
-		pouchSupplies = pouchSupplies.add(claimedBundle);
+		if (client != null && lastAuthoritativeBagTick == client.getTickCount())
+		{
+			return;
+		}
+		SupplySnapshot cur = snapshot;
+		snapshot = new SupplySnapshot(cur.getInventory(), cur.getPouch().add(claimedBundle));
 		pouchAuthoritativelySynced = false;
 	}
 
 	public SupplyVector getCombinedSupplies()
 	{
-		return inventorySupplies.add(pouchSupplies);
+		return snapshot.combined();
 	}
 
 	public AccountSharingType detectAccountSharingType()
@@ -133,13 +165,7 @@ public class LocalSupplyTracker
 			ItemContainer bag = client.getItemContainer(InventoryID.TOA_MIDRAIDLOOT_BAG);
 			if (bag != null)
 			{
-				SupplyVector updatedBag = SupplyItemMapper.fromItems(bag.getItems(), true);
-				pouchAuthoritativelySynced = true;
-				if (!updatedBag.equals(pouchSupplies))
-				{
-					pouchSupplies = updatedBag;
-					changed = true;
-				}
+				changed |= applyAuthoritativeBag(bag);
 			}
 		}
 		return changed;
@@ -156,14 +182,7 @@ public class LocalSupplyTracker
 		{
 			return false;
 		}
-		pouchAuthoritativelySynced = true;
-		SupplyVector updatedBag = SupplyItemMapper.fromItems(bag.getItems(), true);
-		if (!updatedBag.equals(pouchSupplies))
-		{
-			pouchSupplies = updatedBag;
-			return true;
-		}
-		return false;
+		return applyAuthoritativeBag(bag);
 	}
 
 	public boolean onItemContainerChanged(ItemContainerChanged event)
@@ -171,18 +190,34 @@ public class LocalSupplyTracker
 		int id = event.getContainerId();
 		if (id == InventoryID.TOA_MIDRAIDLOOT_BAG)
 		{
-			pouchAuthoritativelySynced = true;
-			SupplyVector updatedBag = SupplyItemMapper.fromItems(event.getItemContainer().getItems(), true);
-			if (!updatedBag.equals(pouchSupplies))
-			{
-				pouchSupplies = updatedBag;
-				return true;
-			}
-			return false;
+			return applyAuthoritativeBag(event.getItemContainer());
 		}
 		if (id == InventoryID.INV || id == InventoryID.WORN)
 		{
 			return refreshInventoryAndGear();
+		}
+		return false;
+	}
+
+	private boolean applyAuthoritativeBag(ItemContainer bag)
+	{
+		if (bag == null)
+		{
+			return false;
+		}
+		// Authoritative container 810 supersedes any pending withdraw/deposit delta snapshot
+		clearPendingBagAction();
+		if (client != null)
+		{
+			lastAuthoritativeBagTick = client.getTickCount();
+		}
+		pouchAuthoritativelySynced = true;
+		SupplyVector updatedBag = SupplyItemMapper.fromItems(bag.getItems(), true);
+		SupplySnapshot cur = snapshot;
+		if (!updatedBag.equals(cur.getPouch()))
+		{
+			snapshot = new SupplySnapshot(cur.getInventory(), updatedBag);
+			return true;
 		}
 		return false;
 	}
@@ -227,13 +262,8 @@ public class LocalSupplyTracker
 			}
 		}
 
-		// Any unrelated inventory/ground action cancels a stale pending bag snapshot so dropping/sipping
-		// right after an empty Resupply cannot invent phantom pouch doses.
-		if (preActionInventorySnapshot != null)
-		{
-			clearPendingBagAction();
-		}
-
+		// Keep pending withdraw/deposit snapshot across unrelated clicks (e.g. eating/walking right after Withdraw 1);
+		// applyDirectionalBagDelta is already directional and ignores opposite-direction deltas, and onGameTick expires timeouts.
 		return false;
 	}
 
@@ -292,7 +322,26 @@ public class LocalSupplyTracker
 		int depositMaxDoses
 	)
 	{
-		int[] pouchArr = pouchSupplies.toArray();
+		SupplySnapshot cur = snapshot;
+		SupplyVector nextPouch = computeNextPouchAfterDelta(cur.getPouch(), beforeInvToa, afterInvToa, action, depositType, depositMaxDoses);
+		if (!nextPouch.equals(cur.getPouch()))
+		{
+			snapshot = new SupplySnapshot(cur.getInventory(), nextPouch);
+			return true;
+		}
+		return false;
+	}
+
+	private SupplyVector computeNextPouchAfterDelta(
+		SupplyVector currentPouch,
+		SupplyVector beforeInvToa,
+		SupplyVector afterInvToa,
+		PendingBagAction action,
+		SupplyType depositType,
+		int depositMaxDoses
+	)
+	{
+		int[] pouchArr = currentPouch.toArray();
 		boolean changed = false;
 
 		for (SupplyType type : SupplyType.TOA_SUPPLIES)
@@ -325,11 +374,7 @@ public class LocalSupplyTracker
 			}
 		}
 
-		if (changed)
-		{
-			pouchSupplies = SupplyVector.fromArray(pouchArr);
-		}
-		return changed;
+		return changed ? SupplyVector.fromArray(pouchArr) : currentPouch;
 	}
 
 	public boolean onChatMessage(ChatMessage event)
@@ -344,9 +389,10 @@ public class LocalSupplyTracker
 		{
 			pouchAuthoritativelySynced = true;
 			hasSupplyBag = false;
-			if (!pouchSupplies.isEmpty())
+			SupplySnapshot cur = snapshot;
+			if (!cur.getPouch().isEmpty())
 			{
-				pouchSupplies = SupplyVector.EMPTY;
+				snapshot = new SupplySnapshot(cur.getInventory(), SupplyVector.EMPTY);
 				return true;
 			}
 		}
@@ -355,9 +401,11 @@ public class LocalSupplyTracker
 
 	public void resetRaid()
 	{
-		pouchSupplies = SupplyVector.EMPTY;
+		SupplySnapshot cur = snapshot;
+		snapshot = new SupplySnapshot(cur.getInventory(), SupplyVector.EMPTY);
 		hasSupplyBag = false;
 		pouchAuthoritativelySynced = true;
+		lastAuthoritativeBagTick = -1;
 		clearPendingBagAction();
 	}
 
@@ -366,19 +414,20 @@ public class LocalSupplyTracker
 		ItemContainer inv = client.getItemContainer(InventoryID.INV);
 		ItemContainer worn = client.getItemContainer(InventoryID.WORN);
 
+		SupplySnapshot cur = snapshot;
 		SupplyVector nextInv = inv == null ? SupplyVector.EMPTY : SupplyItemMapper.fromItems(inv.getItems(), false);
+		SupplyVector nextPouch = cur.getPouch();
 		boolean nextKeris = containsSunKeris(inv) || containsSunKeris(worn);
 		boolean nextHasBag = inv != null && containsSupplyBag(inv);
 
-		// If a bag withdraw/resupply/deposit was initiated, apply the exact inventory delta atomically
-		// in the same event as the inventory update so combined (inv + pouch) never transiently spikes.
-		boolean bagDeltaChanged = false;
+		// Compute updated pouch atomically alongside nextInv so (inv, pouch) is published in ONE volatile write
 		if (inv != null && preActionInventorySnapshot != null && pendingBagAction != PendingBagAction.NONE)
 		{
 			SupplyVector nowInvToa = SupplyItemMapper.fromItems(inv.getItems(), true);
 			if (!nowInvToa.equals(preActionInventorySnapshot))
 			{
-				bagDeltaChanged = applyDirectionalBagDelta(
+				nextPouch = computeNextPouchAfterDelta(
+					nextPouch,
 					preActionInventorySnapshot,
 					nowInvToa,
 					pendingBagAction,
@@ -389,31 +438,27 @@ public class LocalSupplyTracker
 			}
 		}
 
-		boolean changed = bagDeltaChanged
-			|| !nextInv.equals(inventorySupplies)
-			|| nextKeris != hasSunKeris
-			|| nextHasBag != hasSupplyBag;
-
 		// If the player gained a supply bag without container 810 having updated, flag it for sync
-		if (nextHasBag && !hasSupplyBag && pouchSupplies.isEmpty())
+		if (nextHasBag && !hasSupplyBag && nextPouch.isEmpty())
 		{
 			pouchAuthoritativelySynced = false;
 		}
-
-		inventorySupplies = nextInv;
-		hasSunKeris = nextKeris;
-		hasSupplyBag = nextHasBag;
 
 		// If the player has no supply bag in inventory at all, ensure pouch is empty and synced
 		if (inv != null && !nextHasBag)
 		{
 			pouchAuthoritativelySynced = true;
-			if (!pouchSupplies.isEmpty())
-			{
-				pouchSupplies = SupplyVector.EMPTY;
-				changed = true;
-			}
+			nextPouch = SupplyVector.EMPTY;
 		}
+
+		boolean changed = !nextInv.equals(cur.getInventory())
+			|| !nextPouch.equals(cur.getPouch())
+			|| nextKeris != hasSunKeris
+			|| nextHasBag != hasSupplyBag;
+
+		snapshot = new SupplySnapshot(nextInv, nextPouch);
+		hasSunKeris = nextKeris;
+		hasSupplyBag = nextHasBag;
 		return changed;
 	}
 

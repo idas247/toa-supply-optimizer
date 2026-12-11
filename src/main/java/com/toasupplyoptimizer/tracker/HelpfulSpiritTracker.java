@@ -76,6 +76,7 @@ public class HelpfulSpiritTracker
 	private volatile boolean manualPassOverride = false;
 
 	private volatile BundleType pendingClaimedBundle = null;
+	private volatile boolean passAdvancedFlag = false;
 	private int lastClaimedVarbit = 0;
 
 	public HelpfulSpiritTracker(Client client)
@@ -190,10 +191,23 @@ public class HelpfulSpiritTracker
 				currentOffers.clear();
 				claimedBundleThisPass = null;
 				pendingClaimedBundle = null;
+				passAdvancedFlag = true;
 				return true;
 			}
 		}
 		return false;
+	}
+
+	public boolean consumePassAdvancedFlag()
+	{
+		boolean was = passAdvancedFlag;
+		passAdvancedFlag = false;
+		return was;
+	}
+
+	public void clearManualPassOverride()
+	{
+		this.manualPassOverride = false;
 	}
 
 	public void setManualSpiritPass(int pass)
@@ -220,8 +234,8 @@ public class HelpfulSpiritTracker
 		{
 			return false;
 		}
-		updateRegionProgress();
-		boolean updated = readAllBundleContainers();
+		boolean passChanged = updateRegionProgress();
+		boolean updated = readAllBundleContainers() || passChanged;
 		// Always clear stale claim/pending state when reopening an unclaimed Helpful Spirit
 		// (even if the 3 bundle containers haven't changed, e.g. after a failed 28/28 inventory claim).
 		if (client.getVarbitValue(VarbitID.TOA_MIDRAIDLOOT_CLAIMED) == 0)
@@ -289,14 +303,16 @@ public class HelpfulSpiritTracker
 			}
 			if (val == 0 && lastClaimedVarbit > 0)
 			{
-				// New Helpful Spirit appeared (Spirit #2)
+				// New Helpful Spirit appeared (Spirit #2): clear any sticky manual pass override too
 				lastClaimedVarbit = 0;
+				manualPassOverride = false;
 				currentOffers.clear();
 				claimedBundleThisPass = null;
 				pendingClaimedBundle = null;
-				if (!manualPassOverride && claimedCountThisRaid >= 1)
+				if (claimedCountThisRaid >= 1)
 				{
 					spiritPass = 2;
+					passAdvancedFlag = true;
 				}
 				return true;
 			}
@@ -312,6 +328,7 @@ public class HelpfulSpiritTracker
 		claimedCountThisRaid = 0;
 		claimedBundleThisPass = null;
 		pendingClaimedBundle = null;
+		passAdvancedFlag = false;
 		manualPassOverride = false;
 		lastClaimedVarbit = 0;
 	}

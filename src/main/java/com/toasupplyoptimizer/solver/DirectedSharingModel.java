@@ -9,6 +9,7 @@ import com.toasupplyoptimizer.model.SupplyType;
 import com.toasupplyoptimizer.model.SupplyVector;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -133,11 +134,16 @@ public final class DirectedSharingModel
 	 */
 	public static PartyTopology analyze(List<PlayerSupplyState> players)
 	{
+		// Canonical ordering by memberId guarantees every client computes the exact same topology,
+		// tie-breaks, and drop plan regardless of local-first UI ordering.
 		List<PlayerSupplyState> ordered = new ArrayList<>(players);
+		ordered.sort(Comparator.comparingLong(PlayerSupplyState::getMemberId));
+
 		List<PlayerSupplyState> mains = new ArrayList<>();
 		List<PlayerSupplyState> irons = new ArrayList<>();
 		Map<String, List<PlayerSupplyState>> namedGimGroups = new LinkedHashMap<>();
-		List<PlayerSupplyState> unnamedGims = new ArrayList<>();
+		List<PlayerSupplyState> isolatedUnknownLiveGims = new ArrayList<>();
+		List<PlayerSupplyState> unnamedManualGims = new ArrayList<>();
 
 		for (PlayerSupplyState p : ordered)
 		{
@@ -153,28 +159,21 @@ public final class DirectedSharingModel
 			else
 			{
 				String key = PlayerSupplyState.normalizeGroup(p.getGimGroupName());
-				if (key.isEmpty())
-				{
-					unnamedGims.add(p);
-				}
-				else
+				if (!key.isEmpty())
 				{
 					namedGimGroups.computeIfAbsent(key, k -> new ArrayList<>()).add(p);
 				}
-			}
-		}
-
-		// If there is exactly 1 detected GIM group name, unnamed/manual GIMs join that clique
-		// (matches PlayerSupplyState.canDropTo semantics). Otherwise unnamed GIMs form their own clique.
-		if (!unnamedGims.isEmpty())
-		{
-			if (namedGimGroups.size() == 1)
-			{
-				namedGimGroups.values().iterator().next().addAll(unnamedGims);
-			}
-			else
-			{
-				namedGimGroups.put("", unnamedGims);
+				else if (p.getMemberId() < 0L)
+				{
+					// Manual/sim GIMs without explicit group name share as a single manual GIM squad
+					unnamedManualGims.add(p);
+				}
+				else
+				{
+					// Live GIM whose clan channel hasn't loaded yet: isolate as its own size-1 donor group
+					// (can still drop surplus to Mains, never receives from another GIM group).
+					isolatedUnknownLiveGims.add(p);
+				}
 			}
 		}
 
@@ -183,9 +182,17 @@ public final class DirectedSharingModel
 		{
 			donorGroups.add(Collections.singletonList(iron));
 		}
+		for (PlayerSupplyState unknownGim : isolatedUnknownLiveGims)
+		{
+			donorGroups.add(Collections.singletonList(unknownGim));
+		}
 		for (List<PlayerSupplyState> gimGroup : namedGimGroups.values())
 		{
 			donorGroups.add(Collections.unmodifiableList(gimGroup));
+		}
+		if (!unnamedManualGims.isEmpty())
+		{
+			donorGroups.add(Collections.unmodifiableList(unnamedManualGims));
 		}
 
 		Map<Long, Integer> idToComp = new LinkedHashMap<>();

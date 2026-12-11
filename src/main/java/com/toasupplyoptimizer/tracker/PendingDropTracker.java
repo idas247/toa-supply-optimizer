@@ -109,46 +109,16 @@ public class PendingDropTracker
 	}
 
 	/**
-	 * Recomputes lightweight highlight maps for inventory and pouch overlays.
+	 * Reconciles confirmed server inventory decreases (drops) and increases (pickups) strictly
+	 * on the client thread using an atomic {@link LocalSupplyTracker.SupplySnapshot}, so background
+	 * solver threads can never trigger false pickup resets from half-updated inventory/pouch states.
 	 */
-	public synchronized void recompute(
-		String localPlayerName,
-		List<DropPlanGenerator.DropTransfer> fullDropPlan,
-		SupplyVector currentInventory,
-		SupplyVector currentPouch,
-		boolean activeInNexus
-	)
+	public synchronized void reconcileLocalSupplies(SupplyVector combined)
 	{
-		recompute(localPlayerName, fullDropPlan, currentInventory, currentPouch, activeInNexus, null);
-	}
-
-	/**
-	 * Recomputes lightweight highlight maps for inventory and pouch overlays.
-	 *
-	 * @param groundSupplyTypesOnFloor optional set of ToA supply types currently sitting on the Nexus floor
-	 *                                 (used to detect when teammates finished picking up dropped supplies so stale
-	 *                                 drop credits clear cleanly)
-	 */
-	public synchronized void recompute(
-		String localPlayerName,
-		List<DropPlanGenerator.DropTransfer> fullDropPlan,
-		SupplyVector currentInventory,
-		SupplyVector currentPouch,
-		boolean activeInNexus,
-		Set<SupplyType> groundSupplyTypesOnFloor
-	)
-	{
-		if (!activeInNexus || localPlayerName == null)
+		if (combined == null)
 		{
-			inventoryDrops = Collections.emptyMap();
-			pouchWithdraws = Collections.emptyMap();
 			return;
 		}
-
-		// Reconcile server-confirmed drops (delta < 0) and pickups (delta > 0) against combined (inv + pouch)
-		SupplyVector safeInv = currentInventory == null ? SupplyVector.EMPTY : currentInventory;
-		SupplyVector safePouch = currentPouch == null ? SupplyVector.EMPTY : currentPouch;
-		SupplyVector combined = safeInv.add(safePouch);
 		if (lastObservedCombined != null)
 		{
 			for (SupplyType type : SupplyType.TOA_SUPPLIES)
@@ -207,8 +177,66 @@ public class PendingDropTracker
 			}
 		}
 		lastObservedCombined = combined;
+	}
 
-		// Sum live planned drop doses per SupplyType where local player is the donor
+	/**
+	 * Recomputes lightweight highlight maps for inventory and pouch overlays.
+	 */
+	public synchronized void recompute(
+		String localPlayerName,
+		List<DropPlanGenerator.DropTransfer> fullDropPlan,
+		SupplyVector currentInventory,
+		SupplyVector currentPouch,
+		boolean activeInNexus
+	)
+	{
+		recompute(0L, localPlayerName, fullDropPlan, currentInventory, currentPouch, activeInNexus, null, true);
+	}
+
+	public synchronized void recompute(
+		String localPlayerName,
+		List<DropPlanGenerator.DropTransfer> fullDropPlan,
+		SupplyVector currentInventory,
+		SupplyVector currentPouch,
+		boolean activeInNexus,
+		Set<SupplyType> groundSupplyTypesOnFloor
+	)
+	{
+		recompute(0L, localPlayerName, fullDropPlan, currentInventory, currentPouch, activeInNexus, groundSupplyTypesOnFloor, true);
+	}
+
+	/**
+	 * Recomputes lightweight highlight maps for inventory and pouch overlays.
+	 *
+	 * @param reconcileSupplies true when called on the client thread (or unit tests) to reconcile drops/pickups;
+	 *                          false when called from the background solver thread so stale snapshots never corrupt drop credits
+	 */
+	public synchronized void recompute(
+		long localMemberId,
+		String localPlayerName,
+		List<DropPlanGenerator.DropTransfer> fullDropPlan,
+		SupplyVector currentInventory,
+		SupplyVector currentPouch,
+		boolean activeInNexus,
+		Set<SupplyType> groundSupplyTypesOnFloor,
+		boolean reconcileSupplies
+	)
+	{
+		if (!activeInNexus || (localMemberId == 0L && localPlayerName == null))
+		{
+			inventoryDrops = Collections.emptyMap();
+			pouchWithdraws = Collections.emptyMap();
+			return;
+		}
+
+		SupplyVector safeInv = currentInventory == null ? SupplyVector.EMPTY : currentInventory;
+		SupplyVector safePouch = currentPouch == null ? SupplyVector.EMPTY : currentPouch;
+		if (reconcileSupplies)
+		{
+			reconcileLocalSupplies(safeInv.add(safePouch));
+		}
+
+		// Sum live planned drop doses per SupplyType where local player is the donor (matched by memberId when available)
 		Map<SupplyType, Integer> livePlanned = new EnumMap<>(SupplyType.class);
 		Map<SupplyType, List<String>> targetsByType = new EnumMap<>(SupplyType.class);
 		Map<SupplyType, Boolean> shareOnlyByType = new EnumMap<>(SupplyType.class);
@@ -217,7 +245,10 @@ public class PendingDropTracker
 		{
 			for (DropPlanGenerator.DropTransfer t : fullDropPlan)
 			{
-				if (localPlayerName.equalsIgnoreCase(t.getFromPlayer()) && t.getDoses() > 0)
+				boolean isLocalDonor = (localMemberId != 0L && t.getFromMemberId() != 0L)
+					? (localMemberId == t.getFromMemberId())
+					: (localPlayerName != null && localPlayerName.equalsIgnoreCase(t.getFromPlayer()));
+				if (isLocalDonor && t.getDoses() > 0)
 				{
 					livePlanned.merge(t.getSupplyType(), t.getDoses(), Integer::sum);
 					targetsByType.computeIfAbsent(t.getSupplyType(), k -> new ArrayList<>())

@@ -199,4 +199,31 @@ class PendingDropTrackerTest
 		assertTrue(tracker.getInventoryDrops().containsKey(SupplyType.SALT),
 			"Cancelled drop click must restore DROP highlight after timeout");
 	}
+
+	@Test
+	void backgroundPlanUpdateWithOlderSnapshotDoesNotFalselyResetConfirmedDropCredit()
+	{
+		PendingDropTracker tracker = new PendingDropTracker();
+		List<DropPlanGenerator.DropTransfer> plan = Arrays.asList(
+			new DropPlanGenerator.DropTransfer(10L, 20L, "Alice", "Bob", SupplyType.SALT, 2)
+		);
+		SupplyVector twoSalts = SupplyVector.builder().add(SupplyType.SALT, 4).build();
+		SupplyVector oneSalt = SupplyVector.builder().add(SupplyType.SALT, 2).build();
+
+		// Initial state: Alice has 2 Salts -> highlighted
+		tracker.recompute(10L, "Alice", plan, twoSalts, SupplyVector.EMPTY, true, java.util.Collections.emptySet(), true);
+		assertTrue(tracker.getInventoryDrops().containsKey(SupplyType.SALT));
+
+		// Client thread: Alice clicks Drop and inventory drops 4 -> 2 (confirmed!)
+		tracker.recordDroppedItem(ItemID.TOA_SUPPLY_STATS_2);
+		tracker.reconcileLocalSupplies(oneSalt);
+		tracker.recompute(10L, "Alice", plan, oneSalt, SupplyVector.EMPTY, true, java.util.Collections.singleton(SupplyType.SALT), false);
+		assertFalse(tracker.getInventoryDrops().containsKey(SupplyType.SALT));
+
+		// Background solver finishes with an older pre-drop snapshot (twoSalts) and reconcileSupplies=false
+		// -> MUST NOT treat older snapshot as a pickup!
+		tracker.recompute(10L, "Alice", plan, twoSalts, SupplyVector.EMPTY, true, java.util.Collections.singleton(SupplyType.SALT), false);
+		assertFalse(tracker.getInventoryDrops().containsKey(SupplyType.SALT),
+			"Background solver publishing with an older snapshot must not cancel confirmed drop credit");
+	}
 }

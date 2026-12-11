@@ -1,5 +1,6 @@
 package com.toasupplyoptimizer.party;
 
+import com.toasupplyoptimizer.model.AccountSharingType;
 import com.toasupplyoptimizer.model.BundleType;
 import com.toasupplyoptimizer.model.PlayerSupplyState;
 import com.toasupplyoptimizer.model.SupplyVector;
@@ -11,7 +12,8 @@ import lombok.NoArgsConstructor;
 import net.runelite.client.party.messages.PartyMemberMessage;
 
 /**
- * Syncs a party member's rolled Helpful Spirit offers (Life, Chaos, Power) and claimed pick.
+ * Syncs a party member's rolled Helpful Spirit offers (Life, Chaos, Power), claimed pick,
+ * and OSRS account sharing type so Ironman/GIM teammates are never misclassified as Mains.
  */
 @Data
 @NoArgsConstructor
@@ -29,6 +31,14 @@ public class ToaSpiritOfferMessage extends PartyMemberMessage
 	 */
 	private int claimedOrdinal;
 	private boolean claimedAlreadyInSupplies;
+	private int accountTypeOrdinal;
+	private String gimGroupName;
+	private int worldId;
+
+	public AccountSharingType toAccountSharingType()
+	{
+		return AccountSharingType.fromOrdinalSafe(accountTypeOrdinal);
+	}
 
 	public Map<BundleType, SupplyVector> toBundleMap()
 	{

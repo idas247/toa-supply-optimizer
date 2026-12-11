@@ -1,31 +1,34 @@
-# ToA Supply Optimizer (RuneLite Plugin)
+# ToA Supply Optimizer
 
-Optimizes **Tombs of Amascut** Helpful Spirit (**Life**, **Chaos**, **Power**) selections across a RuneLite party, accounting for live supply pouch + inventory doses, active invocations, and two-stage Spirit #1 -> Spirit #2 lookahead.
+A RuneLite plugin that optimizes **Tombs of Amascut** Helpful Spirit (**Life**, **Chaos**, **Power**) selections across a party, accounting for live supply pouch + inventory doses, active invocations, OSRS Main/GIM/Ironman drop rules, and two-stage Spirit #1 -> Spirit #2 lookahead.
 
-## Features
-- **Zero-Setup Party Sync**: Piggybacks on RuneLite's core `PartyService` (the same party session used by **Hub Party Panel**).
-- **Built-in Supply Pouch & Gear Tracker**: Tracks `TOA_MIDRAIDLOOT_BAG` (with withdraw/resupply delta tracking), inventory brews/restores/Sanfews, Keris Partisan of the Sun, and Ironman/Main/GIM shareability.
-- **Invocation-Aware Scoring**: Auto-reads Raid Level and active invocations from the ToA Party Board with bundle-based inference fallback and manual overrides:
-  - Supply invocations: None (100%), Need Some Help? (66%), Need Less Help? (33%), No Help Needed (10%)
-  - **Dehydration** (zeroes out Ambrosia/Nectar/Brew healing value; prioritizes Tears/Scarabs/Silk)
-  - **On a Diet** (zeroes out Silk Dressings and adjusts Spirit #2 Life distribution)
-  - **Overly Draining** (boosts Liquid Adrenaline & prayer sustain)
-- **Two-Stage Spirit #1 Lookahead & Exact Spirit #2 Solver**:
-  - At **Spirit #1**, evaluates exact group combinations against calibrated Spirit #2 roll distributions with tunable **Strategy Preset**, **Spirit #1 Lookahead Style**, and **Paths 3-4 Supply Burn**, displaying Wardens target-hit probability.
-  - At **Spirit #2**, solves the exact global group optimum (`3^N`) and outputs a minimal **Drop & Share Plan** between shareable teammates (isolating Ironmen and distinguishing pre-room Salt shares from Nexus drops).
-  - Automatically recalibrates recommendations if a teammate picks a different bundle.
-- **In-Game Overlays**:
-  - Color-coded Helpful Spirit highlight (**Life** = Green, **Chaos** = Orange, **Power** = Cyan)
-  - Inventory & Supplies pouch withdraw/drop highlights + amber `SYNC` indicator when pouch contents need confirmation
-  - Nexus ground-item `PICK UP` / teammate name labels for dropped supplies
-- **Pre-Raid Supply Planner**: Collapsible side-panel simulator to test Spirit #1 / Spirit #2 rolls with your live party and board invocations before starting the raid.
+## How It Works
+Join the same **RuneLite Party** (the same session used by Hub Party Panel) as your teammates — no side-panel interaction is required during the raid:
 
-## Running & Testing Locally
+1. **Auto-Synced Invocations & Supplies**:
+   - Viewing the ToA Party Board in the lobby automatically reads Raid Level and active invocations (**Need Some Help?**, **Need Less Help?**, **No Help Needed**, **Dehydration**, **On a Diet**, **Overly Draining**, **Quiet/Deadly Prayers**) and syncs them across the party.
+   - Built-in inventory and ToA Supplies pouch tracking stays up to date automatically (highlighting the pouch in amber `SYNC` if opening it is needed to confirm exact contents).
+2. **Account-Aware Sharing (Main / GIM / Ironman)**:
+   - Automatically detects Main, Group Ironman (including matching GIM group name), and Ironman accounts:
+     - **Mains** share with Mains and can pick up surplus drops from GIMs and Ironmen.
+     - **GIMs** share internally with same-group GIMs and can drop surplus to Mains (never receive from Mains, Ironmen, or other GIM groups).
+     - **Ironmen** never receive drops from teammates and can drop surplus supplies to Mains.
+3. **Helpful Spirit Highlighting & Recalibration**:
+   - As teammates open the Helpful Spirit, an amber `WAITING ON PARTY` banner tracks scan progress, then highlights your optimal choice (**Life** = Green, **Chaos** = Orange, **Power** = Cyan).
+   - At **Spirit #1**, evaluates group picks using two-stage Spirit #2 lookahead; at **Spirit #2**, solves the exact group optimum and generates a minimal drop/share plan.
+   - Automatically recalibrates if a teammate claims a different bundle.
+4. **Nexus Drop & Pickup Overlays**:
+   - Highlights items to withdraw from the Supplies pouch (`OUT`) or drop/share from inventory (`DRP` / `SHR`).
+   - Highlights dropped supplies meant for you in green (`PICK UP`) and labels teammates' drops cleanly above the item (`For <Name>`).
+5. **Optional Side Panel**:
+   - Adjust high-level strategy presets (**Balanced (Meta)**, **Max Safety**, **Speed / Max DPS**, **High-Invo Dehydration**), Spirit #1 lookahead style, and Paths 3-4 supply burn.
+   - Manually add/edit teammates if raiding with friends who do not have the plugin installed.
+
+## Building Locally
+
+Requires **Java 11**:
 
 ```bash
-export JAVA_HOME=/opt/homebrew/opt/openjdk@11/libexec/openjdk.jdk/Contents/Home
-export PATH="$JAVA_HOME/bin:$PATH"
-
 # Run unit tests & build
 ./gradlew test build
 

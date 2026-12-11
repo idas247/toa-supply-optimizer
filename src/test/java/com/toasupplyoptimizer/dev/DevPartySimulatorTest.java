@@ -132,7 +132,7 @@ class DevPartySimulatorTest
 	void buildFromCurrentPartyPreservesLiveMembersAndRollsSpirit1Offers()
 	{
 		PlayerSupplyState you = PlayerSupplyState.builder()
-			.memberId(10L).displayName("Yaya").accountSharingType(AccountSharingType.GIM).gimGroupName("Four Elders").hasSunKeris(true)
+			.memberId(10L).displayName("RaiderA").accountSharingType(AccountSharingType.GIM).gimGroupName("Group Alpha").hasSunKeris(true)
 			.currentSupplies(SupplyVector.builder().add(SupplyType.BREW, 8).add(SupplyType.RESTORE, 24).build())
 			.build();
 		PlayerSupplyState friend = PlayerSupplyState.builder()
@@ -147,9 +147,9 @@ class DevPartySimulatorTest
 		DevPartySimulator.SimulatedRaid dryRun = simulator.buildFromCurrentParty(java.util.Arrays.asList(you, friend), boardInvos);
 		assertEquals(1, dryRun.getSpiritPass());
 		assertEquals(2, dryRun.getMembers().size());
-		assertEquals("Yaya", dryRun.getMembers().get(0).getDisplayName());
+		assertEquals("RaiderA", dryRun.getMembers().get(0).getDisplayName());
 		assertEquals(AccountSharingType.GIM, dryRun.getMembers().get(0).getEffectiveAccountType());
-		assertEquals("Four Elders", dryRun.getMembers().get(0).getGimGroupName());
+		assertEquals("Group Alpha", dryRun.getMembers().get(0).getGimGroupName());
 		assertTrue(dryRun.getMembers().get(0).isHasSunKeris());
 		assertEquals(24, dryRun.getMembers().get(0).getCurrentSupplies().get(SupplyType.RESTORE));
 		assertEquals("IronFriend", dryRun.getMembers().get(1).getDisplayName());

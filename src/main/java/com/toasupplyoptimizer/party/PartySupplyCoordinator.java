@@ -59,6 +59,20 @@ public class PartySupplyCoordinator
 		boolean broadcast
 	)
 	{
+		updateLocalInventory(displayName, detectedAccountType, detectedGimGroupName, hasSunKeris, combinedSupplies, false, 0, broadcast);
+	}
+
+	public void updateLocalInventory(
+		String displayName,
+		AccountSharingType detectedAccountType,
+		String detectedGimGroupName,
+		boolean hasSunKeris,
+		SupplyVector combinedSupplies,
+		boolean inRaid,
+		int worldId,
+		boolean broadcast
+	)
+	{
 		long localId = getLocalMemberId();
 		AccountSharingType baseType = detectedAccountType == null ? AccountSharingType.MAIN : detectedAccountType;
 		AccountSharingType effectiveType = manualAccountTypeOverrides.getOrDefault(localId, baseType);
@@ -78,6 +92,9 @@ public class PartySupplyCoordinator
 				.gimGroupName(effectiveGimGroup)
 				.hasSunKeris(hasSunKeris)
 				.currentSupplies(combinedSupplies == null ? SupplyVector.EMPTY : combinedSupplies)
+				.inventorySynced(true)
+				.inRaid(inRaid)
+				.worldId(worldId)
 				.lastUpdatedMs(System.currentTimeMillis())
 				.build();
 		});
@@ -92,12 +109,15 @@ public class PartySupplyCoordinator
 		{
 			PlayerSupplyState saved = members.get(localId);
 			String broadcastGim = saved != null && saved.isGim() ? saved.getGimGroupName() : "";
+			String wireName = (displayName != null && !"You".equals(displayName)) ? displayName : "";
 			partyService.send(new ToaSupplyInventoryMessage(
-				displayName,
+				wireName,
 				effectiveType.ordinal(),
 				broadcastGim,
 				hasSunKeris,
-				(combinedSupplies == null ? SupplyVector.EMPTY : combinedSupplies).toArray()
+				(combinedSupplies == null ? SupplyVector.EMPTY : combinedSupplies).toArray(),
+				inRaid,
+				worldId
 			));
 		}
 	}
@@ -108,10 +128,16 @@ public class PartySupplyCoordinator
 		Map<BundleType, SupplyVector> offers,
 		BundleType claimedBundle,
 		boolean claimedAlreadyInSupplies,
+		AccountSharingType accountType,
+		String gimGroupName,
+		int worldId,
 		boolean broadcast
 	)
 	{
 		long localId = getLocalMemberId();
+		AccountSharingType effectiveType = manualAccountTypeOverrides.getOrDefault(
+			localId, accountType == null ? AccountSharingType.MAIN : accountType);
+		String effectiveGim = (effectiveType == AccountSharingType.GIM && gimGroupName != null) ? gimGroupName.trim() : "";
 		SupplyVector life = offers.getOrDefault(BundleType.LIFE, SupplyVector.EMPTY);
 		SupplyVector chaos = offers.getOrDefault(BundleType.CHAOS, SupplyVector.EMPTY);
 		SupplyVector power = offers.getOrDefault(BundleType.POWER, SupplyVector.EMPTY);
@@ -123,6 +149,10 @@ public class PartySupplyCoordinator
 				: existing.toBuilder();
 			return b
 				.displayName(displayName != null && !displayName.isEmpty() ? displayName : "You")
+				.accountSharingType(effectiveType)
+				.gimGroupName(!effectiveGim.isEmpty() ? effectiveGim : (existing != null ? existing.getGimGroupName() : ""))
+				.inRaid(true)
+				.worldId(worldId)
 				.spiritPass(spiritPass)
 				.offeredBundles(PlayerSupplyState.bundleMap(life, chaos, power))
 				.claimedBundle(claimedBundle)
@@ -133,15 +163,29 @@ public class PartySupplyCoordinator
 
 		if (broadcast && isInParty())
 		{
+			PlayerSupplyState saved = members.get(localId);
+			String wireGim = saved != null && saved.isGim() ? saved.getGimGroupName() : "";
+			String wireName = (displayName != null && !"You".equals(displayName)) ? displayName : "";
 			partyService.send(new ToaSpiritOfferMessage(
-				displayName,
+				wireName,
 				spiritPass,
 				life.toArray(),
 				chaos.toArray(),
 				power.toArray(),
 				claimedBundle == null ? -1 : claimedBundle.ordinal(),
-				claimedBundle != null && claimedAlreadyInSupplies
+				claimedBundle != null && claimedAlreadyInSupplies,
+				effectiveType.ordinal(),
+				wireGim,
+				worldId
 			));
+		}
+	}
+
+	public void broadcastSyncRequest()
+	{
+		if (isInParty())
+		{
+			partyService.send(new ToaSyncRequestMessage());
 		}
 	}
 
@@ -183,6 +227,9 @@ public class PartySupplyCoordinator
 				.gimGroupName(gimGroup)
 				.hasSunKeris(msg.isHasSunKeris())
 				.currentSupplies(msg.toSupplyVector())
+				.inventorySynced(true)
+				.inRaid(msg.isInRaid())
+				.worldId(msg.getWorldId())
 				.lastUpdatedMs(System.currentTimeMillis())
 				.build();
 		});
@@ -195,15 +242,26 @@ public class PartySupplyCoordinator
 			return;
 		}
 		long memberId = msg.getMemberId();
+		AccountSharingType effectiveType = manualAccountTypeOverrides.getOrDefault(memberId, msg.toAccountSharingType());
+		String msgGim = msg.getGimGroupName() == null ? "" : msg.getGimGroupName().trim();
 		String name = resolveMemberName(memberId, msg.getDisplayName());
 
 		members.compute(memberId, (id, existing) ->
 		{
+			boolean alreadySynced = existing != null && existing.isInventorySynced();
 			PlayerSupplyState.PlayerSupplyStateBuilder b = existing == null
-				? PlayerSupplyState.builder().memberId(id)
+				? PlayerSupplyState.builder().memberId(id).inventorySynced(false)
 				: existing.toBuilder();
+			String gimGroup = !msgGim.isEmpty()
+				? msgGim
+				: (existing != null && existing.getGimGroupName() != null ? existing.getGimGroupName() : "");
 			return b
 				.displayName(name)
+				.accountSharingType(effectiveType)
+				.gimGroupName(gimGroup)
+				.inventorySynced(alreadySynced)
+				.inRaid(true)
+				.worldId(msg.getWorldId() > 0 ? msg.getWorldId() : (existing != null ? existing.getWorldId() : 0))
 				.spiritPass(msg.getSpiritPass())
 				.offeredBundles(msg.toBundleMap())
 				.claimedBundle(msg.getClaimedBundle())
@@ -221,6 +279,9 @@ public class PartySupplyCoordinator
 			.displayName(name)
 			.accountSharingType(AccountSharingType.MAIN)
 			.gimGroupName("")
+			.inventorySynced(false)
+			.inRaid(false)
+			.worldId(0)
 			.lastUpdatedMs(System.currentTimeMillis())
 			.build());
 	}
@@ -349,7 +410,17 @@ public class PartySupplyCoordinator
 
 	public List<PlayerSupplyState> getOrderedMembers()
 	{
-		// Ensure all active RuneLite party members appear in the table even before their first broadcast
+		return getOrderedMembers(false, 0, 1);
+	}
+
+	/**
+	 * Returns party members ordered local-first for UI display.
+	 * When {@code localInRaid} is true, filters out non-raid RuneLite party members (e.g. bankstanders
+	 * or a second ToA raid team on a different world) so WAITING ON PARTY accurately reflects the active raid.
+	 */
+	public List<PlayerSupplyState> getOrderedMembers(boolean localInRaid, int localWorldId, int spiritPass)
+	{
+		// Ensure all active RuneLite party members appear in the table when outside a raid
 		if (isInParty() && partyService.getMembers() != null)
 		{
 			for (PartyMember m : partyService.getMembers())
@@ -359,7 +430,21 @@ public class PartySupplyCoordinator
 		}
 
 		long localId = getLocalMemberId();
-		List<PlayerSupplyState> list = new ArrayList<>(members.values());
+		List<PlayerSupplyState> list = new ArrayList<>();
+		for (PlayerSupplyState p : members.values())
+		{
+			if (localInRaid && p.getMemberId() != localId)
+			{
+				boolean sameWorld = localWorldId <= 0 || p.getWorldId() <= 0 || p.getWorldId() == localWorldId;
+				boolean activeInThisRaid = (p.isInRaid() && sameWorld)
+					|| (p.hasScannedSpirit(spiritPass) && sameWorld);
+				if (!activeInThisRaid)
+				{
+					continue;
+				}
+			}
+			list.add(p);
+		}
 		list.addAll(manualMembers.values());
 		list.sort(Comparator
 			.comparing((PlayerSupplyState p) -> p.getMemberId() != localId)
@@ -370,7 +455,7 @@ public class PartySupplyCoordinator
 
 	private String resolveMemberName(long memberId, String fallbackName)
 	{
-		if (fallbackName != null && !fallbackName.isEmpty())
+		if (fallbackName != null && !fallbackName.isEmpty() && !"You".equals(fallbackName))
 		{
 			return fallbackName;
 		}

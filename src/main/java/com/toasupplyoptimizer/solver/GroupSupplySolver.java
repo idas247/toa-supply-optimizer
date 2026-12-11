@@ -13,6 +13,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 
 /**
  * Exact group supply optimizer for Tombs of Amascut Helpful Spirit selections.
@@ -57,8 +58,20 @@ public class GroupSupplySolver
 		OptimizerPreferences prefs
 	)
 	{
+		return solve(allPlayers, spiritPass, invocations, prefs, () -> false);
+	}
+
+	public OptimizationResult solve(
+		List<PlayerSupplyState> allPlayers,
+		int spiritPass,
+		RaidInvocations invocations,
+		OptimizerPreferences prefs,
+		BooleanSupplier cancelled
+	)
+	{
 		long startNs = System.nanoTime();
-		if (allPlayers == null || allPlayers.isEmpty() || spiritPass <= 0)
+		BooleanSupplier isCancelled = cancelled == null ? () -> false : cancelled;
+		if (allPlayers == null || allPlayers.isEmpty() || spiritPass <= 0 || isCancelled.getAsBoolean())
 		{
 			return OptimizationResult.builder()
 				.spiritPass(spiritPass)
@@ -72,6 +85,11 @@ public class GroupSupplySolver
 		List<PlayerSupplyState> scanned = new ArrayList<>();
 		for (PlayerSupplyState p : allPlayers)
 		{
+			// Skip uninitialized placeholder teammates until their inventory/account-type has synced
+			if (!p.isInventorySynced())
+			{
+				continue;
+			}
 			// Require spiritPass match on claimedBundle so stale Spirit #1 claims never leak into Spirit #2
 			boolean claimedThisPass = p.getSpiritPass() == spiritPass && p.getClaimedBundle() != null;
 			if (p.hasScannedSpirit(spiritPass) || claimedThisPass)
@@ -79,6 +97,10 @@ public class GroupSupplySolver
 				scanned.add(p);
 			}
 		}
+		// Canonical ordering by memberId ensures every client in the party computes the exact same
+		// bundle picks, tie-breaks, Spirit #2 scenario slots, and drop plan!
+		scanned.sort(Comparator.comparingLong(PlayerSupplyState::getMemberId));
+
 		// OSRS ToA hard party cap is 8; guard against oversized clan RuneLite parties blowing up 3^N
 		if (scanned.size() > 8)
 		{
@@ -104,8 +126,13 @@ public class GroupSupplySolver
 		{
 			// Mixed Main + (GIM / Ironman) party: solve jointly with exact directed surplus transfers (donor -> Main)
 			List<GroupCandidate> solved = (spiritPass == 1)
-				? solveMixedPartySpirit1(topology, invocations, prefs)
-				: solveMixedPartySpirit2(topology, invocations, prefs);
+				? solveMixedPartySpirit1(topology, invocations, prefs, isCancelled)
+				: solveMixedPartySpirit2(topology, invocations, prefs, isCancelled);
+
+			if (isCancelled.getAsBoolean())
+			{
+				return emptyCancelledResult(spiritPass, scanned.size(), allPlayers.size(), startNs);
+			}
 
 			for (int i = 0; i < Math.min(TOP_RESULTS_TO_RETURN, solved.size()); i++)
 			{
@@ -128,15 +155,24 @@ public class GroupSupplySolver
 		{
 			// Independent cliques (all Mains, all same-group GIMs, all IMs, or GIM+IM with no Mains)
 			List<List<PlayerSupplyState>> groups = topology.getAllComponents();
-		// Solve each independent group for its top-K candidate assignments
-		List<List<GroupCandidate>> groupSolutions = new ArrayList<>(groups.size());
-		for (List<PlayerSupplyState> group : groups)
-		{
-			List<GroupCandidate> solved = (spiritPass == 1)
-				? solveSpirit1Group(group, spiritPass, invocations, prefs)
-				: solveSpirit2Group(group, spiritPass, invocations, prefs);
-			groupSolutions.add(solved);
-		}
+			// Solve each independent group for its top-K candidate assignments
+			List<List<GroupCandidate>> groupSolutions = new ArrayList<>(groups.size());
+			for (List<PlayerSupplyState> group : groups)
+			{
+				if (isCancelled.getAsBoolean())
+				{
+					return emptyCancelledResult(spiritPass, scanned.size(), allPlayers.size(), startNs);
+				}
+				List<GroupCandidate> solved = (spiritPass == 1)
+					? solveSpirit1Group(group, spiritPass, invocations, prefs, isCancelled)
+					: solveSpirit2Group(group, spiritPass, invocations, prefs, isCancelled);
+				groupSolutions.add(solved);
+			}
+
+			if (isCancelled.getAsBoolean())
+			{
+				return emptyCancelledResult(spiritPass, scanned.size(), allPlayers.size(), startNs);
+			}
 
 			List<CombinedGroupCandidate> combined = combineGroupSolutions(groupSolutions);
 			for (int i = 0; i < Math.min(TOP_RESULTS_TO_RETURN, combined.size()); i++)
@@ -179,11 +215,23 @@ public class GroupSupplySolver
 			.build();
 	}
 
+	private static OptimizationResult emptyCancelledResult(int spiritPass, int scanned, int total, long startNs)
+	{
+		return OptimizationResult.builder()
+			.spiritPass(spiritPass)
+			.scannedCount(scanned)
+			.totalPartyCount(total)
+			.rankedPlans(Collections.emptyList())
+			.solveTimeMs((System.nanoTime() - startNs) / 1_000_000L)
+			.build();
+	}
+
 	private List<GroupCandidate> solveSpirit2Group(
 		List<PlayerSupplyState> group,
 		int spiritPass,
 		RaidInvocations invocations,
-		OptimizerPreferences prefs
+		OptimizerPreferences prefs,
+		BooleanSupplier cancelled
 	)
 	{
 		int n = group.size();
@@ -192,7 +240,7 @@ public class GroupSupplySolver
 		BundleType[] currentPick = new BundleType[n];
 		List<GroupCandidate> allCandidates = new ArrayList<>();
 
-		enumerateSpirit2(0, n, group, basePool, choicesPerPlayer, currentPick, invocations, prefs, allCandidates);
+		enumerateSpirit2(0, n, group, basePool, choicesPerPlayer, currentPick, invocations, prefs, allCandidates, cancelled);
 
 		allCandidates.sort(Comparator.comparingDouble((GroupCandidate c) -> c.score).reversed());
 		return allCandidates.subList(0, Math.min(TOP_RESULTS_TO_RETURN, allCandidates.size()));
@@ -207,9 +255,14 @@ public class GroupSupplySolver
 		BundleType[] currentPick,
 		RaidInvocations invocations,
 		OptimizerPreferences prefs,
-		List<GroupCandidate> out
+		List<GroupCandidate> out,
+		BooleanSupplier cancelled
 	)
 	{
+		if (cancelled.getAsBoolean())
+		{
+			return;
+		}
 		if (idx == n)
 		{
 			double util = scorer.scoreWardensPool(runningPool, group, invocations, prefs);
@@ -232,7 +285,7 @@ public class GroupSupplySolver
 		{
 			currentPick[idx] = bundle;
 			SupplyVector nextPool = runningPool.add(player.getPendingOfferGain(bundle));
-			enumerateSpirit2(idx + 1, n, group, nextPool, choicesPerPlayer, currentPick, invocations, prefs, out);
+			enumerateSpirit2(idx + 1, n, group, nextPool, choicesPerPlayer, currentPick, invocations, prefs, out, cancelled);
 		}
 	}
 
@@ -240,7 +293,8 @@ public class GroupSupplySolver
 		List<PlayerSupplyState> group,
 		int spiritPass,
 		RaidInvocations invocations,
-		OptimizerPreferences prefs
+		OptimizerPreferences prefs,
+		BooleanSupplier cancelled
 	)
 	{
 		int n = group.size();
@@ -251,7 +305,11 @@ public class GroupSupplySolver
 		// Step 1: Fast expected-value screening of all 3^N Spirit #1 assignments
 		Map<BundleType, SupplyVector> expectedS2Offer = spirit2Model.expectedOffer(invocations);
 		List<Spirit1Candidate> screened = new ArrayList<>();
-		enumerateSpirit1Screen(0, n, group, basePool, choicesPerPlayer, currentPick, expectedS2Offer, invocations, prefs, screened);
+		enumerateSpirit1Screen(0, n, group, basePool, choicesPerPlayer, currentPick, expectedS2Offer, invocations, prefs, screened, cancelled);
+		if (cancelled.getAsBoolean())
+		{
+			return Collections.emptyList();
+		}
 
 		screened.sort(Comparator.comparingDouble((Spirit1Candidate c) -> c.quickScore).reversed());
 		int evalCount = Math.min(SPIRIT1_BEAM_CANDIDATES, screened.size());
@@ -270,6 +328,10 @@ public class GroupSupplySolver
 
 		for (int cIdx = 0; cIdx < evalCount; cIdx++)
 		{
+			if (cancelled.getAsBoolean())
+			{
+				return Collections.emptyList();
+			}
 			Spirit1Candidate cand = screened.get(cIdx);
 			SupplyVector afterPaths34 = scorer.projectAfterPaths3And4(cand.postSpirit1Pool, group, invocations, prefs);
 
@@ -337,9 +399,14 @@ public class GroupSupplySolver
 		Map<BundleType, SupplyVector> expectedS2Offer,
 		RaidInvocations invocations,
 		OptimizerPreferences prefs,
-		List<Spirit1Candidate> out
+		List<Spirit1Candidate> out,
+		BooleanSupplier cancelled
 	)
 	{
+		if (cancelled.getAsBoolean())
+		{
+			return;
+		}
 		if (idx == n)
 		{
 			double midScore = scorer.scoreMidRaidImmediate(runningPool, group, invocations, prefs);
@@ -380,7 +447,7 @@ public class GroupSupplySolver
 		{
 			currentPick[idx] = bundle;
 			SupplyVector nextPool = runningPool.add(player.getPendingOfferGain(bundle));
-			enumerateSpirit1Screen(idx + 1, n, group, nextPool, choicesPerPlayer, currentPick, expectedS2Offer, invocations, prefs, out);
+			enumerateSpirit1Screen(idx + 1, n, group, nextPool, choicesPerPlayer, currentPick, expectedS2Offer, invocations, prefs, out, cancelled);
 		}
 	}
 
@@ -486,7 +553,8 @@ public class GroupSupplySolver
 	private List<GroupCandidate> solveMixedPartySpirit2(
 		DirectedSharingModel.PartyTopology topology,
 		RaidInvocations invocations,
-		OptimizerPreferences prefs
+		OptimizerPreferences prefs,
+		BooleanSupplier cancelled
 	)
 	{
 		List<PlayerSupplyState> players = topology.getOrderedPlayers();
@@ -496,7 +564,7 @@ public class GroupSupplySolver
 		BundleType[] currentPick = new BundleType[n];
 		List<GroupCandidate> allCandidates = new ArrayList<>();
 
-		enumerateMixedSpirit2(0, n, topology, baseCompPools, choicesPerPlayer, currentPick, invocations, prefs, allCandidates);
+		enumerateMixedSpirit2(0, n, topology, baseCompPools, choicesPerPlayer, currentPick, invocations, prefs, allCandidates, cancelled);
 
 		allCandidates.sort(Comparator.comparingDouble((GroupCandidate c) -> c.score).reversed());
 		return allCandidates.subList(0, Math.min(TOP_RESULTS_TO_RETURN, allCandidates.size()));
@@ -511,9 +579,14 @@ public class GroupSupplySolver
 		BundleType[] currentPick,
 		RaidInvocations invocations,
 		OptimizerPreferences prefs,
-		List<GroupCandidate> out
+		List<GroupCandidate> out,
+		BooleanSupplier cancelled
 	)
 	{
+		if (cancelled.getAsBoolean())
+		{
+			return;
+		}
 		if (idx == n)
 		{
 			MixedScore eval = evaluateMixedWardens(runningCompPools, topology, invocations, prefs);
@@ -538,7 +611,7 @@ public class GroupSupplySolver
 		{
 			currentPick[idx] = bundle;
 			runningCompPools[compIdx] = prevComp.add(player.getPendingOfferGain(bundle));
-			enumerateMixedSpirit2(idx + 1, n, topology, runningCompPools, choicesPerPlayer, currentPick, invocations, prefs, out);
+			enumerateMixedSpirit2(idx + 1, n, topology, runningCompPools, choicesPerPlayer, currentPick, invocations, prefs, out, cancelled);
 		}
 		runningCompPools[compIdx] = prevComp;
 	}
@@ -546,7 +619,8 @@ public class GroupSupplySolver
 	private List<GroupCandidate> solveMixedPartySpirit1(
 		DirectedSharingModel.PartyTopology topology,
 		RaidInvocations invocations,
-		OptimizerPreferences prefs
+		OptimizerPreferences prefs,
+		BooleanSupplier cancelled
 	)
 	{
 		List<PlayerSupplyState> players = topology.getOrderedPlayers();
@@ -557,7 +631,11 @@ public class GroupSupplySolver
 
 		Map<BundleType, SupplyVector> expectedS2Offer = spirit2Model.expectedOffer(invocations);
 		List<MixedSpirit1Candidate> screened = new ArrayList<>();
-		enumerateMixedSpirit1Screen(0, n, topology, baseCompPools, choicesPerPlayer, currentPick, expectedS2Offer, invocations, prefs, screened);
+		enumerateMixedSpirit1Screen(0, n, topology, baseCompPools, choicesPerPlayer, currentPick, expectedS2Offer, invocations, prefs, screened, cancelled);
+		if (cancelled.getAsBoolean())
+		{
+			return Collections.emptyList();
+		}
 
 		screened.sort(Comparator.comparingDouble((MixedSpirit1Candidate c) -> c.quickScore).reversed());
 		int evalCount = Math.min(SPIRIT1_BEAM_CANDIDATES, screened.size());
@@ -575,6 +653,10 @@ public class GroupSupplySolver
 
 		for (int cIdx = 0; cIdx < evalCount; cIdx++)
 		{
+			if (cancelled.getAsBoolean())
+			{
+				return Collections.emptyList();
+			}
 			MixedSpirit1Candidate cand = screened.get(cIdx);
 			SupplyVector[] afterPaths34 = projectMixedAfterPaths3And4(cand.postS1CompPools, topology, invocations, prefs);
 
@@ -642,9 +724,14 @@ public class GroupSupplySolver
 		Map<BundleType, SupplyVector> expectedS2Offer,
 		RaidInvocations invocations,
 		OptimizerPreferences prefs,
-		List<MixedSpirit1Candidate> out
+		List<MixedSpirit1Candidate> out,
+		BooleanSupplier cancelled
 	)
 	{
+		if (cancelled.getAsBoolean())
+		{
+			return;
+		}
 		if (idx == n)
 		{
 			double midScore = scoreMixedMidRaid(runningCompPools, topology, invocations, prefs);
@@ -690,7 +777,7 @@ public class GroupSupplySolver
 		{
 			currentPick[idx] = bundle;
 			runningCompPools[compIdx] = prevComp.add(player.getPendingOfferGain(bundle));
-			enumerateMixedSpirit1Screen(idx + 1, n, topology, runningCompPools, choicesPerPlayer, currentPick, expectedS2Offer, invocations, prefs, out);
+			enumerateMixedSpirit1Screen(idx + 1, n, topology, runningCompPools, choicesPerPlayer, currentPick, expectedS2Offer, invocations, prefs, out, cancelled);
 		}
 		runningCompPools[compIdx] = prevComp;
 	}

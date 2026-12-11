@@ -56,6 +56,20 @@ public class PlayerSupplyState
 	 */
 	boolean claimedAlreadyInSupplies;
 
+	/**
+	 * True when this member has sent at least one inventory/account-type sync (or is local/manual/sim).
+	 * Prevents bare placeholder entries from being treated as Mains with empty supplies before sync arrives.
+	 */
+	@Builder.Default
+	boolean inventorySynced = true;
+
+	/**
+	 * Live raid presence metadata synced over PartyService so bankstanders in the same RuneLite party
+	 * (or a second raid team on another world) do not block WAITING ON PARTY.
+	 */
+	boolean inRaid;
+	int worldId;
+
 	long lastUpdatedMs;
 
 	public AccountSharingType getEffectiveAccountType()
@@ -82,7 +96,7 @@ public class PlayerSupplyState
 	 * Returns true if {@code this} player can drop a ToA supply item and {@code receiver} can legally pick it up in OSRS.
 	 * <ul>
 	 *   <li>Mains can pick up drops from anyone (Main, GIM, Ironman).</li>
-	 *   <li>GIMs can only pick up drops from GIMs in the same GIM group.</li>
+	 *   <li>GIMs can only pick up drops from GIMs in the same verified GIM group (unknown-group live GIMs are isolated).</li>
 	 *   <li>Ironmen can never pick up another player's drops.</li>
 	 * </ul>
 	 */
@@ -107,7 +121,9 @@ public class PlayerSupplyState
 				{
 					return a.equals(b);
 				}
-				return true;
+				// Live GIMs with an unloaded/unknown group name never share with other GIMs;
+				// manual/sim GIMs (negative IDs) with both blank share as a default manual GIM squad.
+				return a.isEmpty() && b.isEmpty() && this.memberId < 0L && receiver.memberId < 0L;
 			case IRON:
 			default:
 				return false;
